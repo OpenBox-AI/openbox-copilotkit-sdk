@@ -70,6 +70,10 @@ COPY --from=frontend /app/public ./public
 COPY entrypoint.sh ./
 RUN chmod +x entrypoint.sh
 
+# Run agent + Next.js as an unprivileged user, not root.
+RUN useradd --create-home --uid 1001 app && chown -R app:app /app
+USER app
+
 EXPOSE 3000
 ENV NODE_ENV=production
 

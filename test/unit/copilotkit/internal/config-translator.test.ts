@@ -4,7 +4,7 @@
  * directly (unit-level) with an injected `env` record so no test ever
  * mutates real `process.env`.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
   resetConfigTranslatorDeprecationWarningsForTests,
@@ -16,11 +16,14 @@ import type { OpenBoxLogger } from "../../../../src/copilotkit/types.js";
 const VALID_KEY = "obx_test_config_translator";
 const VALID_URL = "https://core.test";
 
-function buildLogger(): OpenBoxLogger & { warn: ReturnType<typeof vi.fn> } {
-  return { warn: vi.fn() };
+/** Typed warn spy: vitest 4 mocks are generic over the mocked function type. */
+type WarnMock = Mock<(...args: unknown[]) => void>;
+
+function buildLogger(): OpenBoxLogger & { warn: WarnMock } {
+  return { warn: vi.fn<(...args: unknown[]) => void>() };
 }
 
-function warnedFields(logger: { warn: ReturnType<typeof vi.fn> }): string[] {
+function warnedFields(logger: { warn: WarnMock }): string[] {
   return logger.warn.mock.calls.map(call => (call[0] as { field: string }).field);
 }
 
