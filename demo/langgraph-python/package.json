@@ -49,6 +49,7 @@
     "@ag-ui/encoder": "0.0.57",
     "@ag-ui/proto": "0.0.57",
     "@a2ui/web_core": "^0.10.2",
-    "graphql-scalars": "^2.0.1"
+    "graphql-scalars": "^2.0.1",
+    "dompurify": "^3.5.0"
   }
 }
