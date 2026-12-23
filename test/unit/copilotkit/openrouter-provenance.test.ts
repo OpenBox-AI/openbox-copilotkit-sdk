@@ -6,7 +6,8 @@ import {
   isModelHonored,
   isOpenRouterCall,
   provenanceAttributes,
-  recordFromResponse
+  recordFromResponse,
+  RESPONSE_CANCELLED
 } from "../../../src/copilotkit/internal/openrouter-provenance.js";
 
 import { boundPreparedPayload } from "../../../src/copilotkit/lifecycle-telemetry-payload-bounds.js";
@@ -188,6 +189,56 @@ describe("attachOpenRouterProvenance", () => {
         expect(s.response_body).toBeNull();
       }
     }
+  });
+
+  it("cancels the upstream response when the caller cancels, and never reads ahead of the caller", async () => {
+    const encoder = new TextEncoder();
+    let pulls = 0;
+    const cancelled = vi.fn();
+    // An SSE stream that keeps generating until it is cancelled.
+    const upstream = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          pulls += 1;
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify({ id: "gen-123", choices: [] })}\n\n`));
+        },
+        cancel: cancelled
+      },
+      { highWaterMark: 0 }
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string | URL | Request) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith("https://openrouter.ai/api/v1/generation")) return Promise.resolve(json(GENERATION_RECORD));
+        return Promise.resolve(new Response(upstream, { headers: { "content-type": "text/event-stream" }, status: 200 }));
+      })
+    );
+    const { controller, evaluateMock } = buildController();
+    const provenance = attachOpenRouterProvenance(controller);
+    provenance.markRunStarted("run-1");
+
+    const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
+      fetch("https://openrouter.ai/api/v1/chat/completions", REQUEST_INIT)
+    );
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(pulls).toBe(0);
+
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.read();
+    expect(pulls).toBe(2);
+    await reader.cancel("user stopped");
+    expect(cancelled).toHaveBeenCalledWith("user stopped");
+
+    await provenance.drainRun("run-1");
+    await controller.telemetryQueue.flush();
+    provenance.detach();
+
+    const completed = evaluateMock.mock.calls
+      .map(call => call[0] as Record<string, unknown>)
+      .find(p => p.event_type === "ActivityCompleted" && p.activity_type === "llm_call");
+    expect(completed).toMatchObject({ error: { message: RESPONSE_CANCELLED }, status: "failed" });
   });
 
   it("holds the llm_call reports until the run's WorkflowStarted is queued", async () => {

@@ -21,8 +21,9 @@
  * locally (for the generation id and usage) and never sent to Core, since
  * these spans do not pass through the middleware's redaction.
  *
- * The caller's response is never consumed: a streamed body is teed and the
- * caller reads its own branch. Everything after the call happens in the
+ * The caller's response is never consumed: the body is captured as the caller
+ * reads it, and a caller that cancels the body cancels the upstream request
+ * (the llm_call then closes as failed). Everything after the call happens in the
  * background and never throws into the caller. A run's closing event waits
  * (bounded) for that run's pending provenance, since Core drops spans that
  * arrive after a session closes. Disable with OPENBOX_OPENROUTER_PROVENANCE=false.
@@ -423,17 +424,56 @@ function requestBodyText(init?: RequestInit): string | null {
   return typeof init?.body === "string" ? init.body : null;
 }
 
-async function readCapped(stream: ReadableStream<Uint8Array> | null): Promise<string> {
-  if (!stream) return "";
-  const reader = stream.getReader();
+/** What the caller read of the body, and why it stopped early, if it did. */
+interface CapturedBody {
+  interrupted: string | null;
+  text: string;
+}
+
+export const RESPONSE_CANCELLED = "response cancelled by the caller";
+
+/**
+ * The caller's copy of `source`, read through so the body is captured as the
+ * caller reads it. Unlike `tee()`, nothing reads ahead of the caller, and a
+ * caller that cancels (e.g. a user stopping a streamed answer) cancels the
+ * upstream request too, so OpenRouter stops generating and billing.
+ */
+function readThrough(source: ReadableStream<Uint8Array>): { captured: Promise<CapturedBody>; stream: ReadableStream<Uint8Array> } {
+  const reader = source.getReader();
   const decoder = new TextDecoder();
   let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (text.length < MAX_CAPTURED_BODY_CHARS) text += decoder.decode(value, { stream: true });
-  }
-  return text;
+  let finish: (body: CapturedBody) => void = () => undefined;
+  const captured = new Promise<CapturedBody>(done => {
+    finish = done;
+  });
+  const stream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        let chunk: Awaited<ReturnType<typeof reader.read>>;
+        try {
+          chunk = await reader.read();
+        } catch (err) {
+          finish({ interrupted: err instanceof Error ? err.message : String(err), text });
+          controller.error(err);
+          return;
+        }
+        if (chunk.done) {
+          if (text.length < MAX_CAPTURED_BODY_CHARS) text += decoder.decode();
+          finish({ interrupted: null, text });
+          controller.close();
+          return;
+        }
+        if (text.length < MAX_CAPTURED_BODY_CHARS) text += decoder.decode(chunk.value, { stream: true });
+        controller.enqueue(chunk.value);
+      },
+      cancel(reason) {
+        finish({ interrupted: RESPONSE_CANCELLED, text });
+        return reader.cancel(reason);
+      }
+    },
+    { highWaterMark: 0 }
+  );
+  return { captured, stream };
 }
 
 /** Per-controller state: the emitter that reports, each run's pending work and start gate. */
@@ -594,17 +634,17 @@ async function governedOpenRouterFetch(
     throw err;
   }
 
-  // The caller reads its own branch; the other is captured in the background.
+  // The body is captured as the caller reads it (never ahead of the caller).
   let callerResponse = response;
-  let captured: Promise<string> = Promise.resolve("");
+  let captured: Promise<CapturedBody> = Promise.resolve({ interrupted: null, text: "" });
   if (response.body) {
-    const [forCaller, forCapture] = response.body.tee();
-    callerResponse = new Response(forCaller, {
+    const through = readThrough(response.body);
+    callerResponse = new Response(through.stream, {
       headers: response.headers,
       status: response.status,
       statusText: response.statusText
     });
-    captured = readCapped(forCapture);
+    captured = through.captured;
   }
   const headerGenerationId = response.headers.get("x-generation-id");
   const apiKey = bearerKey(input, init);
@@ -613,12 +653,7 @@ async function governedOpenRouterFetch(
   // response itself reports; OpenRouter's generation record (seconds later)
   // follows as the provenance span, as in the reference SDK.
   const closed = (async () => {
-    let text = "";
-    try {
-      text = await captured;
-    } catch {
-      text = "";
-    }
+    const { interrupted, text } = await captured;
     const endedAt = Date.now();
     const endNs = nowNs();
     const generationId = asString(headerGenerationId) ?? extractGenerationId(text);
@@ -627,7 +662,7 @@ async function governedOpenRouterFetch(
     closeLlmCall(registration, report, {
       durationMs: Math.max(0, endedAt - startedAt),
       endNs,
-      error: response.ok ? null : `HTTP ${response.status}`,
+      error: response.ok ? interrupted : `HTTP ${response.status}`,
       httpSpan: { httpFields, httpSpanId, method, startNs, traceId, url },
       provenance: fromResponse,
       statusCode: response.status
