@@ -8,12 +8,12 @@ Adopts `@openbox-ai/openbox-sdk-ts` 2.1.0 (v3 workload identity) and aligns the 
 
 - v3 Keycloak workload identity: `workloadPrivateKey` and `identityMethod` in the config input (also read from `OPENBOX_COPILOTKIT_*` / `OPENBOX_*` env vars), alongside the v2 Okta and v1 DID identities.
 - OpenRouter provenance: every OpenRouter model call in a governed run is reported as an `llm_call` activity with HTTP spans and an `llm_provenance` span (generation id, upstream provider, model, tokens, cost) from OpenRouter's generation record. Opt-in, since it wraps the process-wide `fetch`: set `openRouterProvenance: true` (in `middlewareOptions`, or on `createOpenBoxCopilotKit`) or `OPENBOX_OPENROUTER_PROVENANCE=true`. Observation only: a verdict on an `llm_call` is recorded but not enforced, since the model call has already been sent. Only routing metadata is reported, never the prompt or the completion, and a caller that cancels the response body cancels the upstream request.
-- `InterruptPersistencePort.hasPending?` (implemented by `InMemoryInterruptStore`).
+- `InterruptPersistencePort.hasPending?` (implemented by `InMemoryInterruptStore`). A custom store without it keeps its previous behaviour: the interrupted run is not closed on resume and its other interrupts stay pending.
 - `telemetry` option on `createOpenBoxCopilotKit`.
 
 ### Changed
 
-- Requires `@openbox-ai/openbox-sdk-ts` >= 2.1.0 < 3.0.0.
+- Requires `@openbox-ai/openbox-sdk-ts` 2.1.0 (pinned exactly; it will move to a `^2.2.0` range once 2.2.0 is published).
 - One `SignalReceived` per run (`user_prompt`, the user's text); the after-request `assistant_message` signal is gone.
 - `WorkflowStarted`/`WorkflowCompleted`/`WorkflowFailed` use `<run>-wf` activity ids with the agent as activity type, so the dashboard tree shows the agent name and the `user_prompt` row.
 - `WorkflowCompleted` carries the answer as `activity_output.result`; failed runs close with `WorkflowFailed` and a duration.
@@ -25,7 +25,7 @@ Adopts `@openbox-ai/openbox-sdk-ts` 2.1.0 (v3 workload identity) and aligns the 
 - Approval decisions are accepted only for the approval the run is waiting on (guards against Core returning an older approval's decision for the same activity).
 - A tool call refused by the enforcing gate now closes its run.
 - Events sent directly (gate, `serverTool`, handoff) wait for the run's queued events, so Core receives them in order.
-- An interrupted run is closed with `WorkflowCompleted` once its last interrupt is resolved.
+- An interrupted run is closed with `WorkflowCompleted` once its last interrupt is resolved (when the interrupt store implements `hasPending`).
 - An oversized hook `spans` field is trimmed in place instead of being replaced by a truncation marker (Core rejected the marker with 400).
 
 ## 0.4.0 — 2026-07-17
