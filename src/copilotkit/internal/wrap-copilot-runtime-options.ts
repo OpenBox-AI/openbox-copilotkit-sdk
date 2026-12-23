@@ -262,7 +262,9 @@ function buildOwnController(
     interruptStore: extras.interruptStore ?? new InMemoryInterruptStore(),
     runTerminalState: new RunTerminalStateRegistry()
   };
-  const provenance = attachOpenRouterProvenance(controller);
+  const provenance = attachOpenRouterProvenance(controller, {
+    enabled: extras.middlewareOptions?.openRouterProvenance
+  });
   controller.openRouterProvenance = provenance;
   return {
     controller,

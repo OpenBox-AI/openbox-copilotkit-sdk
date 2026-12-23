@@ -5,6 +5,7 @@ import {
   extractGenerationId,
   isModelHonored,
   isOpenRouterCall,
+  openRouterProvenanceEnabled,
   provenanceAttributes,
   recordFromResponse,
   RESPONSE_CANCELLED
@@ -59,6 +60,8 @@ const REQUEST_INIT: RequestInit = {
   method: "POST"
 };
 
+const ON = { enabled: true };
+
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
@@ -105,7 +108,7 @@ describe("attachOpenRouterProvenance", () => {
   it("reports an OpenRouter call in a governed run as an llm_call activity with provenance", async () => {
     stubOpenRouter();
     const { controller, evaluateMock } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
     provenance.markRunStarted("run-1");
 
     const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
@@ -162,7 +165,7 @@ describe("attachOpenRouterProvenance", () => {
   it("never sends the prompt, the completion or the API key to Core", async () => {
     stubOpenRouter();
     const { controller, evaluateMock } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
     provenance.markRunStarted("run-1");
 
     const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
@@ -215,7 +218,7 @@ describe("attachOpenRouterProvenance", () => {
       })
     );
     const { controller, evaluateMock } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
     provenance.markRunStarted("run-1");
 
     const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
@@ -244,7 +247,7 @@ describe("attachOpenRouterProvenance", () => {
   it("holds the llm_call reports until the run's WorkflowStarted is queued", async () => {
     stubOpenRouter();
     const { controller, evaluateMock } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
 
     const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
       fetch("https://openrouter.ai/api/v1/chat/completions", REQUEST_INIT)
@@ -284,7 +287,7 @@ describe("attachOpenRouterProvenance", () => {
       })
     );
     const { controller, evaluateMock } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
     provenance.markRunStarted("run-1");
 
     const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
@@ -309,7 +312,7 @@ describe("attachOpenRouterProvenance", () => {
   it("does not report OpenRouter calls made outside a governed run", async () => {
     stubOpenRouter();
     const { controller, evaluateMock } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
 
     await fetch("https://openrouter.ai/api/v1/chat/completions", REQUEST_INIT);
     await controller.telemetryQueue.flush();
@@ -318,8 +321,8 @@ describe("attachOpenRouterProvenance", () => {
     expect(evaluateMock).not.toHaveBeenCalled();
   });
 
-  it("is off when OPENBOX_OPENROUTER_PROVENANCE=false", async () => {
-    vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "false");
+  it("is off by default and leaves fetch untouched", async () => {
+    vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "");
     const stub = stubOpenRouter();
     const { controller, evaluateMock } = buildController();
     const provenance = attachOpenRouterProvenance(controller);
@@ -334,10 +337,29 @@ describe("attachOpenRouterProvenance", () => {
     expect(evaluateMock).not.toHaveBeenCalled();
   });
 
+  it("is turned on by OPENBOX_OPENROUTER_PROVENANCE=true, and an explicit option wins over it", () => {
+    expect(openRouterProvenanceEnabled(undefined, {})).toBe(false);
+    expect(openRouterProvenanceEnabled(undefined, { OPENBOX_OPENROUTER_PROVENANCE: "false" })).toBe(false);
+    expect(openRouterProvenanceEnabled(undefined, { OPENBOX_OPENROUTER_PROVENANCE: "true" })).toBe(true);
+    expect(openRouterProvenanceEnabled(undefined, { OPENBOX_OPENROUTER_PROVENANCE: " 1 " })).toBe(true);
+    expect(openRouterProvenanceEnabled(false, { OPENBOX_OPENROUTER_PROVENANCE: "true" })).toBe(false);
+    expect(openRouterProvenanceEnabled(true, { OPENBOX_OPENROUTER_PROVENANCE: "false" })).toBe(true);
+
+    vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "true");
+    const stub = stubOpenRouter();
+    const { controller } = buildController();
+    const viaEnv = attachOpenRouterProvenance(controller);
+    expect(globalThis.fetch).not.toBe(stub);
+    viaEnv.detach();
+    const optedOut = attachOpenRouterProvenance(controller, { enabled: false });
+    expect(globalThis.fetch).toBe(stub);
+    optedOut.detach();
+  });
+
   it("restores the original fetch on detach", () => {
     const stub = stubOpenRouter();
     const { controller } = buildController();
-    const provenance = attachOpenRouterProvenance(controller);
+    const provenance = attachOpenRouterProvenance(controller, ON);
     expect(globalThis.fetch).not.toBe(stub);
     provenance.detach();
     expect(globalThis.fetch).toBe(stub);

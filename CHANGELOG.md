@@ -7,7 +7,7 @@ Adopts `@openbox-ai/openbox-sdk-ts` 2.1.0 (v3 workload identity) and aligns the 
 ### Added
 
 - v3 Keycloak workload identity: `workloadPrivateKey` and `identityMethod` in the config input (also read from `OPENBOX_COPILOTKIT_*` / `OPENBOX_*` env vars), alongside the v2 Okta and v1 DID identities.
-- OpenRouter provenance: every OpenRouter model call in a governed run is reported as an `llm_call` activity with HTTP spans and an `llm_provenance` span (generation id, upstream provider, model, tokens, cost) from OpenRouter's generation record. On by default; set `OPENBOX_OPENROUTER_PROVENANCE=false` to turn it off.
+- OpenRouter provenance: every OpenRouter model call in a governed run is reported as an `llm_call` activity with HTTP spans and an `llm_provenance` span (generation id, upstream provider, model, tokens, cost) from OpenRouter's generation record. Opt-in, since it wraps the process-wide `fetch`: set `openRouterProvenance: true` (in `middlewareOptions`, or on `createOpenBoxCopilotKit`) or `OPENBOX_OPENROUTER_PROVENANCE=true`. Observation only: a verdict on an `llm_call` is recorded but not enforced, since the model call has already been sent. Only routing metadata is reported, never the prompt or the completion, and a caller that cancels the response body cancels the upstream request.
 - `InterruptPersistencePort.hasPending?` (implemented by `InMemoryInterruptStore`).
 - `telemetry` option on `createOpenBoxCopilotKit`.
 

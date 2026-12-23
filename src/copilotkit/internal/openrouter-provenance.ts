@@ -26,7 +26,13 @@
  * (the llm_call then closes as failed). Everything after the call happens in the
  * background and never throws into the caller. A run's closing event waits
  * (bounded) for that run's pending provenance, since Core drops spans that
- * arrive after a session closes. Disable with OPENBOX_OPENROUTER_PROVENANCE=false.
+ * arrive after a session closes.
+ *
+ * Off by default, since it wraps the process-wide `fetch`: enable it with the
+ * `openRouterProvenance` option or OPENBOX_OPENROUTER_PROVENANCE=true. The
+ * reports are observation only: the model call has already been sent when
+ * they reach Core, so a verdict on an llm_call (block, halt, approval) is
+ * recorded but not enforced.
  */
 
 import { randomBytes, randomUUID } from "node:crypto";
@@ -531,9 +537,14 @@ function whenRunStarted(registration: Registration, runId: string): Promise<void
 const registrations = new Set<Registration>();
 let originalFetch: typeof fetch | undefined;
 
-export function openRouterProvenanceEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+/**
+ * Off unless asked for: the explicit `openRouterProvenance` option wins, else
+ * `OPENBOX_OPENROUTER_PROVENANCE=true` (or 1/yes/on) turns it on.
+ */
+export function openRouterProvenanceEnabled(option?: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+  if (option !== undefined) return option;
   const value = (env["OPENBOX_OPENROUTER_PROVENANCE"] ?? "").trim().toLowerCase();
-  return !["0", "false", "no", "off"].includes(value);
+  return ["1", "true", "yes", "on"].includes(value);
 }
 
 /** The controller whose run is active in this async context, if any. */
@@ -823,15 +834,19 @@ function track(registration: Registration, runId: string, work: Promise<void>): 
 
 /**
  * Report OpenRouter calls made during this controller's governed runs.
- * Returns a detach function (idempotent). A no-op when disabled.
+ * Returns a detach function (idempotent). A no-op, leaving `fetch` untouched,
+ * unless enabled (see `openRouterProvenanceEnabled`).
  */
-export function attachOpenRouterProvenance(controller: OpenBoxRuntimeController): {
+export function attachOpenRouterProvenance(
+  controller: OpenBoxRuntimeController,
+  options: { enabled?: boolean | undefined } = {}
+): {
   detach: () => void;
   drainRun: (runId: string) => Promise<void>;
   markRunStarted: (runId: string) => void;
   settleRun: (runId: string) => Promise<void>;
 } {
-  if (!openRouterProvenanceEnabled()) {
+  if (!openRouterProvenanceEnabled(options.enabled)) {
     return {
       detach: () => undefined,
       drainRun: () => Promise.resolve(),

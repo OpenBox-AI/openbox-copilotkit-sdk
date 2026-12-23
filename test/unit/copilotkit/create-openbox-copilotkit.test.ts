@@ -9,7 +9,7 @@
  */
 import { AbstractAgent, EventType, type BaseEvent } from "@ag-ui/client";
 import { EMPTY, Observable } from "rxjs";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createOpenBoxCopilotKit } from "../../../src/copilotkit/create-openbox-copilotkit.js";
 import { getOpenBoxRuntime } from "../../../src/copilotkit/runtime-symbol.js";
@@ -135,5 +135,69 @@ describe("createOpenBoxCopilotKit", () => {
 
     await shutdown();
     await bundle.shutdown();
+  });
+
+  describe("openRouterProvenance", () => {
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("is off by default: fetch is never wrapped", async () => {
+      vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "");
+      const before = globalThis.fetch;
+      const bundle = await createOpenBoxCopilotKit(TEST_CONFIG);
+      const { shutdown } = await bundle.withRuntime({ agents: { default: new IdleAgent() } });
+
+      expect(globalThis.fetch).toBe(before);
+
+      await shutdown();
+      await bundle.shutdown();
+    });
+
+    it("wraps fetch when enabled and restores it on shutdown", async () => {
+      vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "");
+      const before = globalThis.fetch;
+      const bundle = await createOpenBoxCopilotKit({ ...TEST_CONFIG, openRouterProvenance: true });
+
+      expect(globalThis.fetch).not.toBe(before);
+
+      await bundle.shutdown();
+      expect(globalThis.fetch).toBe(before);
+    });
+
+    it("withRuntime shares the bundle's controller only when its provenance setting matches", async () => {
+      vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "");
+      const bundle = await createOpenBoxCopilotKit({ ...TEST_CONFIG, logger: { warn: vi.fn() }, openRouterProvenance: true });
+
+      const same = await bundle.withRuntime(
+        { agents: { default: new IdleAgent() } },
+        { middlewareOptions: { openRouterProvenance: true } }
+      );
+      const different = await bundle.withRuntime(
+        { agents: { default: new IdleAgent() } },
+        { middlewareOptions: { openRouterProvenance: false } }
+      );
+
+      expect(getOpenBoxRuntime<OpenBoxRuntimeController>(same.runtime)?.runtime).toBe(bundle.openboxRuntime);
+      expect(getOpenBoxRuntime<OpenBoxRuntimeController>(different.runtime)?.runtime).not.toBe(bundle.openboxRuntime);
+
+      await same.shutdown();
+      await different.shutdown();
+      await bundle.shutdown();
+    });
+
+    it("a withRuntime runtime with its own controller keeps the bundle's setting", async () => {
+      vi.stubEnv("OPENBOX_OPENROUTER_PROVENANCE", "");
+      const before = globalThis.fetch;
+      const bundle = await createOpenBoxCopilotKit({ ...TEST_CONFIG, logger: { warn: vi.fn() }, openRouterProvenance: true });
+      const own = await bundle.withRuntime({ agents: { default: new IdleAgent() } }, { apiKey: "obx_test_other_agent" });
+
+      // The bundle detaches, but the separate runtime still reports.
+      await bundle.shutdown();
+      expect(globalThis.fetch).not.toBe(before);
+
+      await own.shutdown();
+      expect(globalThis.fetch).toBe(before);
+    });
   });
 });

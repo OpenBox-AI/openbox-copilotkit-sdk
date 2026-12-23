@@ -4,7 +4,7 @@ import type { OpenBoxRuntime } from "@openbox-ai/openbox-sdk-ts/runtime";
 import type { OpenBoxConfigInput } from "../config/openbox-config.js";
 
 import { buildBaseRuntime } from "./internal/base-runtime-builder.js";
-import { attachOpenRouterProvenance } from "./internal/openrouter-provenance.js";
+import { attachOpenRouterProvenance, openRouterProvenanceEnabled } from "./internal/openrouter-provenance.js";
 import type { TelemetryQueueOptions } from "./lifecycle-telemetry.js";
 import { InMemoryInterruptStore } from "./internal/interrupt-store.js";
 import { RunTerminalStateRegistry } from "./internal/run-terminal-state.js";
@@ -30,6 +30,8 @@ export interface CreateOpenBoxCopilotKitOptions extends OpenBoxConfigInput {
    */
   enforcement?: OpenBoxEnforcementOptions;
   logger?: OpenBoxLogger;
+  /** Opt-in OpenRouter provenance, as `middlewareOptions.openRouterProvenance` on `withOpenBoxRuntime`. Default off. */
+  openRouterProvenance?: boolean;
   /** Bounded telemetry-queue options (e.g. `flushTimeoutMs`), as `middlewareOptions.telemetry` on `withOpenBoxRuntime`. */
   telemetry?: TelemetryQueueOptions;
   /** See `WithOpenBoxRuntimeConfig.validateApiKeyAtStartup`. Default `false`. */
@@ -83,7 +85,16 @@ export interface OpenBoxCopilotKitBundle {
 export async function createOpenBoxCopilotKit(
   opts: CreateOpenBoxCopilotKitOptions = {}
 ): Promise<OpenBoxCopilotKitBundle> {
-  const { approvalMaxWaitMs, enforcement, logger, telemetry, validateApiKeyAtStartup, ...configInput } = opts;
+  const {
+    approvalMaxWaitMs,
+    enforcement,
+    logger,
+    openRouterProvenance,
+    telemetry,
+    validateApiKeyAtStartup,
+    ...configInput
+  } = opts;
+  const provenanceEnabled = openRouterProvenanceEnabled(openRouterProvenance);
 
   const resolvedApprovalMaxWaitMs =
     approvalMaxWaitMs !== undefined ? approvalMaxWaitMs : enforcement?.approvalMaxWaitMs;
@@ -116,7 +127,7 @@ export async function createOpenBoxCopilotKit(
     serverToolOwnership: new ServerToolOwnershipRegistry(),
     telemetryQueue: built.telemetryQueue
   };
-  const provenance = attachOpenRouterProvenance(controller);
+  const provenance = attachOpenRouterProvenance(controller, { enabled: provenanceEnabled });
   controller.openRouterProvenance = provenance;
   const resolvedEnforcement = enforcement ?? {};
 
@@ -134,14 +145,21 @@ export async function createOpenBoxCopilotKit(
       await built.shutdown();
     },
     withRuntime: (options, config = {}) => {
-      if (canShareController(config)) {
+      if (canShareController(config, provenanceEnabled)) {
         return buildOpenBoxRuntime(options, { ...withRuntimeConfig, ...config }, controller);
       }
       (logger ?? console).warn?.({
         note: "openbox withRuntime: config overrides connection, identity, telemetry or instrumentation settings, so this runtime gets its own controller; bundle.serverTool() cannot enforce or de-duplicate calls made through it.",
         reason: "with_runtime_separate_controller"
       });
-      return withOpenBoxRuntime(options, { ...withRuntimeConfig, ...config });
+      return withOpenBoxRuntime(options, {
+        ...withRuntimeConfig,
+        ...config,
+        middlewareOptions: {
+          ...config.middlewareOptions,
+          openRouterProvenance: config.middlewareOptions?.openRouterProvenance ?? provenanceEnabled
+        }
+      });
     }
   };
 }
@@ -157,12 +175,19 @@ const PER_RUNTIME_KEYS: ReadonlySet<string> = new Set([
 /**
  * True when `config` changes nothing the bundle's runtime was built with, so
  * the CopilotKit runtime can share the bundle's controller (and with it the
- * run correlation `serverTool()` needs).
+ * run correlation `serverTool()` needs). An `openRouterProvenance` setting
+ * matching the bundle's own changes nothing.
  */
-function canShareController(config: WithOpenBoxRuntimeConfig): boolean {
+function canShareController(config: WithOpenBoxRuntimeConfig, provenanceEnabled: boolean): boolean {
   const changesRuntime = Object.entries(config).some(
     ([key, value]) => value !== undefined && !PER_RUNTIME_KEYS.has(key)
   );
   const middleware = config.middlewareOptions;
-  return !changesRuntime && middleware?.telemetry === undefined && middleware?.instrumentation === undefined;
+  const provenance = middleware?.openRouterProvenance;
+  return (
+    !changesRuntime &&
+    middleware?.telemetry === undefined &&
+    middleware?.instrumentation === undefined &&
+    (provenance === undefined || provenance === provenanceEnabled)
+  );
 }
