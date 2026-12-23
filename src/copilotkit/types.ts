@@ -64,6 +64,20 @@ export interface OpenBoxRuntimeController {
   interruptStore: InterruptPersistencePort;
   runTerminalState: RunTerminalStateRegistry;
   childAgentClients: ChildAgentClientCache;
+  /**
+   * Reports OpenRouter model calls made during this controller's runs (see
+   * `internal/openrouter-provenance.ts`). A run's closing event waits for the
+   * run's pending provenance via `drainRun`; its reports wait for
+   * `markRunStarted` so they follow the run's WorkflowStarted, and a run's
+   * next activity waits for `settleRun` so each llm_call closes before it.
+   */
+  openRouterProvenance?:
+    | {
+        drainRun: (runId: string) => Promise<void>;
+        markRunStarted?: (runId: string) => void;
+        settleRun?: (runId: string) => Promise<void>;
+      }
+    | undefined;
 }
 
 /**
@@ -191,6 +205,19 @@ export interface OpenBoxMiddlewareOptions {
    * before the runtime closes, restoring every patched global.
    */
   instrumentation?: OpenBoxInstrumentationOptions;
+  /**
+   * Report each OpenRouter model call made in a governed run as an `llm_call`
+   * activity with an `llm_provenance` span (generation id, upstream provider,
+   * model, tokens, cost). OFF by default: when on, the process-wide
+   * `globalThis.fetch` is wrapped (restored on shutdown). When unset,
+   * `OPENBOX_OPENROUTER_PROVENANCE=true` turns it on.
+   *
+   * Observation only: the reports reach Core after the model call is sent,
+   * so a verdict on an `llm_call` is recorded but never enforced. Only
+   * routing metadata is sent, never the prompt or the completion. Read once,
+   * when the controller is built (same semantics as `telemetry`).
+   */
+  openRouterProvenance?: boolean;
 }
 
 /**
