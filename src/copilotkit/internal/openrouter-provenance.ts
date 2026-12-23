@@ -17,6 +17,10 @@
  * the call, otherwise from the completion response itself. The lookup reuses
  * the bearer key the model call was sent with.
  *
+ * Only routing metadata is reported: the request and response bodies are read
+ * locally (for the generation id and usage) and never sent to Core, since
+ * these spans do not pass through the middleware's redaction.
+ *
  * The caller's response is never consumed: a streamed body is teed and the
  * caller reads its own branch. Everything after the call happens in the
  * background and never throws into the caller. A run's closing event waits
@@ -530,7 +534,9 @@ async function governedOpenRouterFetch(
   const httpSpanId = hexId(8);
   const startedAt = Date.now();
   const startNs = nowNs();
-  const httpFields = { http_method: method, http_url: url, request_body: body, request_headers: null };
+  // Prompt and completion text never leave the process: these spans bypass
+  // the middleware's redaction, so only routing metadata is reported.
+  const httpFields = { http_method: method, http_url: url, request_body: null, request_headers: null };
   const report = { activityId, activityType: LLM_ACTIVITY_TYPE, runId, workflowId };
 
   // The model call can fire before the middleware handles RUN_STARTED; the
@@ -624,7 +630,6 @@ async function governedOpenRouterFetch(
       error: response.ok ? null : `HTTP ${response.status}`,
       httpSpan: { httpFields, httpSpanId, method, startNs, traceId, url },
       provenance: fromResponse,
-      responseText: text,
       statusCode: response.status
     });
     return { endNs, endedAt, fromResponse, generationId };
@@ -671,7 +676,6 @@ function closeLlmCall(
       url: string;
     };
     provenance: RoutingProvenance | null;
-    responseText?: string;
     statusCode: number | null;
   }
 ): void {
@@ -689,7 +693,7 @@ function closeLlmCall(
       extra: {
         ...httpSpan.httpFields,
         http_status_code: outcome.statusCode,
-        response_body: outcome.responseText ?? null,
+        response_body: null,
         response_headers: null
       },
       hookType: "http_request",

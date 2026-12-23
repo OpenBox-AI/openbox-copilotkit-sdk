@@ -158,6 +158,38 @@ describe("attachOpenRouterProvenance", () => {
     });
   });
 
+  it("never sends the prompt, the completion or the API key to Core", async () => {
+    stubOpenRouter();
+    const { controller, evaluateMock } = buildController();
+    const provenance = attachOpenRouterProvenance(controller);
+    provenance.markRunStarted("run-1");
+
+    const response = await controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
+      fetch("https://openrouter.ai/api/v1/chat/completions", {
+        ...REQUEST_INIT,
+        body: JSON.stringify({ messages: [{ content: "my secret prompt", role: "user" }], model: "openai/gpt-4o-mini" })
+      })
+    );
+    await response.json();
+    await provenance.drainRun("run-1");
+    await controller.telemetryQueue.flush();
+    provenance.detach();
+
+    const sent = evaluateMock.mock.calls.map(call => call[0] as Record<string, unknown>);
+    expect(sent.length).toBe(5);
+    const wire = JSON.stringify(sent);
+    expect(wire).not.toContain("my secret prompt");
+    expect(wire).not.toContain("Example Domain");
+    expect(wire).not.toContain("sk-or-test");
+    for (const payload of sent) {
+      for (const s of (payload.spans as Record<string, unknown>[] | undefined) ?? []) {
+        if (s.hook_type !== "http_request") continue;
+        expect(s.request_body).toBeNull();
+        expect(s.response_body).toBeNull();
+      }
+    }
+  });
+
   it("holds the llm_call reports until the run's WorkflowStarted is queued", async () => {
     stubOpenRouter();
     const { controller, evaluateMock } = buildController();
