@@ -364,6 +364,77 @@ describe("attachOpenRouterProvenance", () => {
     provenance.detach();
     expect(globalThis.fetch).toBe(stub);
   });
+
+  it("keeps a fetch wrapper installed after its own, and reports each call once after re-attaching", async () => {
+    const stub = stubOpenRouter();
+    const first = buildController();
+    const provenance = attachOpenRouterProvenance(first.controller, ON);
+
+    // Another library wraps fetch after us.
+    const theirs = vi.fn();
+    const ours = globalThis.fetch;
+    const wrapped = ((input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+      theirs();
+      return ours(input, init);
+    }) as typeof fetch;
+    globalThis.fetch = wrapped;
+
+    provenance.detach();
+    // Restoring would have dropped their wrapper.
+    expect(globalThis.fetch).toBe(wrapped);
+    await fetch("https://openrouter.ai/api/v1/chat/completions", REQUEST_INIT);
+    expect(theirs).toHaveBeenCalledTimes(1);
+    expect(stub).toHaveBeenCalledTimes(1);
+
+    // Re-attaching wraps the chain again; the old wrapper inside it stays silent.
+    const second = buildController();
+    const again = attachOpenRouterProvenance(second.controller, ON);
+    again.markRunStarted("run-1");
+    const response = await second.controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
+      fetch("https://openrouter.ai/api/v1/chat/completions", REQUEST_INIT)
+    );
+    await response.json();
+    await again.drainRun("run-1");
+    await second.controller.telemetryQueue.flush();
+    again.detach();
+
+    // Each completion went through their wrapper and reached the network once
+    // (the generation lookup goes through the chain too).
+    const completions = stub.mock.calls.filter(([input]) => String(input).endsWith("/chat/completions"));
+    expect(completions).toHaveLength(2);
+    expect(theirs).toHaveBeenCalledTimes(3);
+    const types = second.evaluateMock.mock.calls.map(call => (call[0] as Record<string, unknown>).event_type);
+    expect(types.filter(t => t === "ActivityCompleted")).toHaveLength(1);
+    expect(types).toHaveLength(5);
+    expect(globalThis.fetch).toBe(wrapped);
+    expect(first.evaluateMock).not.toHaveBeenCalled();
+  });
+
+  it("wraps fetch again when it was replaced while attached", async () => {
+    stubOpenRouter();
+    const first = buildController();
+    attachOpenRouterProvenance(first.controller, ON).detach();
+    const provenance = attachOpenRouterProvenance(first.controller, ON);
+    // Replaced outright (e.g. a test double), without calling ours.
+    const replacement = stubOpenRouter();
+    provenance.detach();
+    expect(globalThis.fetch).toBe(replacement);
+
+    const second = buildController();
+    const again = attachOpenRouterProvenance(second.controller, ON);
+    expect(globalThis.fetch).not.toBe(replacement);
+    again.markRunStarted("run-1");
+    const response = await second.controller.runContext.enterRunContext({ runId: "run-1", workflowId: "thread-1" }, () =>
+      fetch("https://openrouter.ai/api/v1/chat/completions", REQUEST_INIT)
+    );
+    await response.json();
+    await again.drainRun("run-1");
+    await second.controller.telemetryQueue.flush();
+    again.detach();
+
+    expect(second.evaluateMock).toHaveBeenCalledTimes(5);
+    expect(globalThis.fetch).toBe(replacement);
+  });
 });
 
 describe("hook span size bounds", () => {

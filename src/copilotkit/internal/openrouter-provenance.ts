@@ -35,6 +35,7 @@
  * recorded but not enforced.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 
 import { OpenBoxCopilotKitEmitter } from "../openbox-emitter.js";
@@ -535,7 +536,38 @@ function whenRunStarted(registration: Registration, runId: string): Promise<void
 }
 
 const registrations = new Set<Registration>();
-let originalFetch: typeof fetch | undefined;
+/** The fetch wrapper this module last installed, and the fetch it wraps. */
+let installed: { real: typeof fetch; wrapper: typeof fetch } | undefined;
+
+/**
+ * Set while a wrapper is reporting a call, so an older wrapper of ours still
+ * further down the fetch chain passes that call straight through instead of
+ * reporting it a second time.
+ */
+const reporting = new AsyncLocalStorage<true>();
+
+function installFetchWrapper(): void {
+  if (installed !== undefined && globalThis.fetch === installed.wrapper) return;
+  // Not installed, or fetch was replaced or wrapped since: wrap what is there
+  // now. A wrapper of ours still in the chain is skipped via `reporting`.
+  const real = globalThis.fetch;
+  const wrapper = ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
+    governedOpenRouterFetch(real, input, init)) as typeof fetch;
+  globalThis.fetch = wrapper;
+  installed = { real, wrapper };
+}
+
+/**
+ * Put the wrapped fetch back, but only while ours is still the outermost
+ * fetch: if another library wrapped fetch after us, restoring would silently
+ * remove its wrapper. Ours then stays in the chain and passes every call
+ * straight through (no run is registered).
+ */
+function uninstallFetchWrapper(): void {
+  if (installed === undefined || globalThis.fetch !== installed.wrapper) return;
+  globalThis.fetch = installed.real;
+  installed = undefined;
+}
 
 /**
  * Off unless asked for: the explicit `openRouterProvenance` option wins, else
@@ -561,7 +593,7 @@ async function governedOpenRouterFetch(
   input: Parameters<typeof fetch>[0],
   init?: RequestInit
 ): Promise<Response> {
-  const run = activeRun();
+  const run = reporting.getStore() === true ? undefined : activeRun();
   if (!run || !isOpenRouterCall(requestUrl(input))) {
     return realFetch(input, init);
   }
@@ -623,7 +655,7 @@ async function governedOpenRouterFetch(
 
   let response: Response;
   try {
-    response = await realFetch(input, init);
+    response = await reporting.run(true, () => realFetch(input, init));
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const endNs = nowNs();
@@ -862,22 +894,14 @@ export function attachOpenRouterProvenance(
     started: new Map()
   };
   registrations.add(registration);
-  if (originalFetch === undefined) {
-    const realFetch = globalThis.fetch;
-    originalFetch = realFetch;
-    globalThis.fetch = ((input: Parameters<typeof fetch>[0], init?: RequestInit) =>
-      governedOpenRouterFetch(realFetch, input, init));
-  }
+  installFetchWrapper();
   let detached = false;
   return {
     detach: () => {
       if (detached) return;
       detached = true;
       registrations.delete(registration);
-      if (registrations.size === 0 && originalFetch !== undefined) {
-        globalThis.fetch = originalFetch;
-        originalFetch = undefined;
-      }
+      if (registrations.size === 0) uninstallFetchWrapper();
     },
     drainRun: async runId => {
       // The run is closing: anything still waiting for its start reports now.
