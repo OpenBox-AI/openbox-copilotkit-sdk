@@ -61,8 +61,9 @@ export interface InterruptPersistencePort {
   clearRun(runId: string): void;
   /**
    * Whether `runId` still has unexpired pending interrupts. Optional: when
-   * absent, a resume that resolves interrupts is taken to resolve the run's
-   * last ones, and the interrupted run is closed.
+   * present, the interrupted run is closed (WorkflowCompleted) once a resume
+   * resolves its last interrupt. When absent, the run is never closed on
+   * resume and its remaining interrupts are left in place.
    */
   hasPending?(runId: string): boolean;
 }

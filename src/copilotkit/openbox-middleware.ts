@@ -788,12 +788,15 @@ export class OpenBoxMiddleware extends Middleware {
 
     // The interrupted run suspended without a terminal event; once its last
     // interrupt is resolved, it is over. (A resume under the same run id is
-    // closed by this run's own outcome instead.)
+    // closed by this run's own outcome instead.) Only a store that can say
+    // nothing is pending lets us close it: without `hasPending` the run may
+    // still have unresolved interrupts, and closing would clear them.
     const interrupts = this.#runtime.interruptStore;
     if (
       originalRunId !== state.runId &&
       originalWorkflowId !== undefined &&
-      !(interrupts.hasPending?.(originalRunId) ?? false)
+      interrupts.hasPending !== undefined &&
+      !interrupts.hasPending(originalRunId)
     ) {
       await this.#emitter.emitWorkflowCompleted({
         agentId: state.agentId,
